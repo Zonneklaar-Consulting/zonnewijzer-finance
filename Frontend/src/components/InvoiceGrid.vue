@@ -35,7 +35,7 @@
             class="btn-email-month"
             :disabled="emailBulkLoading || !monthHasEmailable"
             :title="emailMonthTitle"
-            @click="sendMonthEmails"
+            @click="openMonthEmail"
           >
             {{ emailBulkLoading ? '…' : 'Email month (all users)' }}
           </button>
@@ -172,6 +172,37 @@
               <button type="button" class="btn-clear-bank" :disabled="bankClearing" @click="clearDownloadedTransactions">
                 {{ bankClearing ? 'Clearing…' : 'Clear transactions' }}
               </button>
+            </div>
+          </div>
+        </div>
+        <div
+          v-if="emailDialog"
+          class="tx-modal-backdrop"
+          @click.self="closeEmailDialog"
+        >
+          <div
+            class="tx-modal email-note-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="email-note-title"
+          >
+            <div class="tx-modal-header">
+              <h3 id="email-note-title">{{ emailDialogTitle }}</h3>
+              <button type="button" class="tx-modal-close" @click="closeEmailDialog">Close</button>
+            </div>
+            <p class="tx-modal-summary">{{ emailDialogSummary }}</p>
+            <label class="email-note-label" for="email-note">Message</label>
+            <textarea
+              id="email-note"
+              v-model="emailNote"
+              class="email-note"
+              maxlength="2000"
+              rows="5"
+              placeholder="Optional. Added to the invoice email."
+            />
+            <div class="bank-clear-actions">
+              <button type="button" class="btn-csv-month" @click="closeEmailDialog">Cancel</button>
+              <button type="button" class="btn-email-month" @click="confirmEmailDialog">Send</button>
             </div>
           </div>
         </div>
@@ -431,7 +462,7 @@
                         type="button"
                         class="btn-email-invoice"
                         :disabled="isEmailLoading(userRow.user.id, monthData.year, monthData.month)"
-                        @click="sendInvoiceEmail(userRow.user.id, monthData.year, monthData.month)"
+                        @click="openInvoiceEmail(userRow.user.id, userRow.user.name, monthData.year, monthData.month)"
                       >
                         {{ isEmailLoading(userRow.user.id, monthData.year, monthData.month) ? '…' : '✉ Email' }}
                       </button>
@@ -523,7 +554,7 @@
                   type="button"
                   class="btn-email-invoice mobile-email"
                   :disabled="isEmailLoading(selectedUserRow.user.id, monthData.year, monthData.month)"
-                  @click="sendInvoiceEmail(selectedUserRow.user.id, monthData.year, monthData.month)"
+                  @click="openInvoiceEmail(selectedUserRow.user.id, selectedUserRow.user.name, monthData.year, monthData.month)"
                 >
                   {{ isEmailLoading(selectedUserRow.user.id, monthData.year, monthData.month) ? '…' : '✉ Email' }}
                 </button>
@@ -553,6 +584,8 @@ export default {
 
     const selectedPeriodKey = ref('')
     const emailBulkLoading = ref(false)
+    const emailDialog = ref(null)
+    const emailNote = ref('')
     const csvLoading = ref(false)
     const invoicesZipLoading = ref(false)
     const eboekhoudenLoading = ref(false)
@@ -875,12 +908,62 @@ export default {
     const isEmailLoading = (userId, year, month) =>
       !!emailLoading.value[paymentLinkKey(userId, year, month)]
 
-    const sendInvoiceEmail = async (userId, year, month) => {
+    const emailDialogTitle = computed(() => {
+      if (!emailDialog.value) return ''
+      return emailDialog.value.kind === 'month'
+        ? `Email invoices for ${emailDialog.value.label}`
+        : `Email invoice to ${emailDialog.value.label}`
+    })
+
+    const emailDialogSummary = computed(() => {
+      if (!emailDialog.value) return ''
+      if (emailDialog.value.kind === 'month')
+        return `The message is added to each of the ${emailDialog.value.count} emails. Leave it empty to send the usual text.`
+      return 'The message is added to this invoice email. Leave it empty to send the usual text.'
+    })
+
+    const openMonthEmail = () => {
+      if (!selectedPeriod.value || !monthHasEmailable.value) return
+      emailDialog.value = {
+        kind: 'month',
+        year: selectedPeriod.value.year,
+        month: selectedPeriod.value.month,
+        label: selectedPeriod.value.name,
+        count: selectedMonthInvoices.value.length
+      }
+    }
+
+    const openInvoiceEmail = (userId, name, year, month) => {
+      emailDialog.value = {
+        kind: 'one',
+        userId,
+        year,
+        month,
+        label: name || 'this user'
+      }
+    }
+
+    const closeEmailDialog = () => {
+      emailDialog.value = null
+    }
+
+    const confirmEmailDialog = async () => {
+      const pending = emailDialog.value
+      const message = emailNote.value.trim()
+      emailDialog.value = null
+      if (!pending) return
+      if (pending.kind === 'month')
+        await sendMonthEmails(pending.year, pending.month, pending.label, message)
+      else
+        await sendInvoiceEmail(pending.userId, pending.year, pending.month, message)
+    }
+
+    const sendInvoiceEmail = async (userId, year, month, message) => {
       const key = paymentLinkKey(userId, year, month)
       emailLoading.value = { ...emailLoading.value, [key]: true }
       try {
         const token = localStorage.getItem('token')
-        const response = await axios.post(`/api/invoices/${userId}/${year}/${month}/send-email`, null, {
+        const response = await axios.post(`/api/invoices/${userId}/${year}/${month}/send-email`, { message }, {
           headers: { Authorization: `Bearer ${token}` }
         })
         alert(response.data?.message || 'Invoice sent by email.')
@@ -917,20 +1000,11 @@ export default {
       }
     }
 
-    const sendMonthEmails = async () => {
-      if (!selectedPeriod.value) {
-        alert('Select a period.')
-        return
-      }
-      const { year, month, name } = selectedPeriod.value
-      const count = selectedMonthInvoices.value.length
-      if (!window.confirm(`Send ${count} invoice(s) for ${name} by email?`))
-        return
-
+    const sendMonthEmails = async (year, month, name, message) => {
       emailBulkLoading.value = true
       try {
         const token = localStorage.getItem('token')
-        const response = await axios.post('/api/invoices/send-email', { year, month }, {
+        const response = await axios.post('/api/invoices/send-email', { year, month, message }, {
           headers: { Authorization: `Bearer ${token}` }
         })
         const data = response.data || {}
@@ -1631,6 +1705,14 @@ export default {
       mobileMonthClass,
       isPaymentLinkLoading,
       isEmailLoading,
+      emailDialog,
+      emailNote,
+      emailDialogTitle,
+      emailDialogSummary,
+      openMonthEmail,
+      openInvoiceEmail,
+      closeEmailDialog,
+      confirmEmailDialog,
       sendInvoiceEmail,
       handlePaymentLink,
       selectedPeriodKey,
@@ -1903,6 +1985,28 @@ export default {
 .tx-modal-summary {
   margin: 0.75rem 0;
   color: #333;
+}
+
+.email-note-modal {
+  width: min(32rem, 100%);
+}
+
+.email-note-label {
+  display: block;
+  margin-top: 0.35rem;
+  font-size: 0.85rem;
+  font-weight: 600;
+}
+
+.email-note {
+  width: 100%;
+  box-sizing: border-box;
+  margin-top: 0.35rem;
+  padding: 0.55rem 0.65rem;
+  border: 1px solid #c5ced6;
+  border-radius: 4px;
+  font: inherit;
+  resize: vertical;
 }
 
 .tx-modal-table {

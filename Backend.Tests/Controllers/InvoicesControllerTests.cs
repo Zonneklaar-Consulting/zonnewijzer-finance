@@ -410,7 +410,7 @@ public class InvoicesControllerTests : IDisposable
         _db.Users.Add(new User { Id = appUserId, Email = "u@test.com", Name = "U", GoogleId = "g2", Role = UserRole.Base });
         await _db.SaveChangesAsync();
 
-        var result = await BuildController(userId: "2").SendInvoiceEmail(appUserId, 2024, 4, CancellationToken.None);
+        var result = await BuildController(userId: "2").SendInvoiceEmail(appUserId, 2024, 4, null, CancellationToken.None);
 
         Assert.IsType<ForbidResult>(result);
         _emailMock.Verify(e => e.SendAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<EmailAttachment?>(), It.IsAny<string?>()), Times.Never);
@@ -432,7 +432,7 @@ public class InvoicesControllerTests : IDisposable
         _pdfMock.Setup(p => p.GenerateInvoicePdf(It.IsAny<InvoiceData>())).Returns(new byte[] { 0x25, 0x50, 0x44, 0x46 });
         _configMock.Setup(c => c["Smtp:InvoiceBcc"]).Returns("zonnewijzer@warmoestuin.nl");
 
-        var result = await BuildController().SendInvoiceEmail(appUserId, 2024, 4, CancellationToken.None);
+        var result = await BuildController().SendInvoiceEmail(appUserId, 2024, 4, null, CancellationToken.None);
 
         var ok = Assert.IsType<OkObjectResult>(result);
         _emailMock.Verify(e => e.SendAsync(
@@ -447,13 +447,47 @@ public class InvoicesControllerTests : IDisposable
     }
 
     [Fact]
+    public async Task SendInvoiceEmail_IncludesTheNoteAndEncodesIt()
+    {
+        await SeedAdminAsync();
+        var appUserId = 2;
+        _db.Users.Add(new User { Id = appUserId, Email = "cardholder@test.com", Name = "Card Holder", GoogleId = "g2", Role = UserRole.Base });
+        var cid = await AddChargeCardAsync("inv-email-note");
+        _db.UserChargeCards.Add(new UserChargeCard { UserId = appUserId, ChargeCardId = cid });
+        var t = new DateTime(2024, 4, 8, 9, 0, 0, DateTimeKind.Utc);
+        _db.ChargingSessions.Add(TestData.Session(cid, 1, t, t.AddHours(1), 8));
+        _db.EnergyPrices.Add(new EnergyPrice { Year = 2024, Month = 4, PricePerKwh = 0.25m });
+        await _db.SaveChangesAsync();
+
+        _pdfMock.Setup(p => p.GenerateInvoicePdf(It.IsAny<InvoiceData>())).Returns(new byte[] { 0x25, 0x50, 0x44, 0x46 });
+
+        var result = await BuildController().SendInvoiceEmail(
+            appUserId,
+            2024,
+            4,
+            new SendInvoiceEmailBody { Message = "Betaal voor 15 december.\n<script>alert(1)</script>" },
+            CancellationToken.None);
+
+        Assert.IsType<OkObjectResult>(result);
+        _emailMock.Verify(e => e.SendAsync(
+            "cardholder@test.com",
+            It.IsAny<string>(),
+            It.Is<string>(body =>
+                body.Contains("Betaal voor 15 december.<br>")
+                && body.Contains("&lt;script&gt;alert(1)&lt;/script&gt;")
+                && !body.Contains("<script>")),
+            It.IsAny<EmailAttachment>(),
+            It.IsAny<string?>()), Times.Once);
+    }
+
+    [Fact]
     public async Task SendInvoiceEmail_NoSessions_ReturnsNotFound()
     {
         await SeedAdminAsync();
         _db.Users.Add(new User { Id = 2, Email = "u@test.com", Name = "U", GoogleId = "g2", Role = UserRole.Base });
         await _db.SaveChangesAsync();
 
-        var result = await BuildController().SendInvoiceEmail(2, 2024, 1, CancellationToken.None);
+        var result = await BuildController().SendInvoiceEmail(2, 2024, 1, null, CancellationToken.None);
 
         Assert.IsType<NotFoundObjectResult>(result);
     }
@@ -467,7 +501,7 @@ public class InvoicesControllerTests : IDisposable
         await _db.SaveChangesAsync();
 
         var (year, month) = BrusselsTime.CurrentBrusselsYearMonth();
-        var result = await BuildController().SendInvoiceEmail(appUserId, year, month, CancellationToken.None);
+        var result = await BuildController().SendInvoiceEmail(appUserId, year, month, null, CancellationToken.None);
 
         var bad = Assert.IsType<BadRequestObjectResult>(result);
         Assert.Contains("current month", bad.Value?.ToString(), StringComparison.OrdinalIgnoreCase);

@@ -828,6 +828,9 @@ namespace Backend.Controllers
                 if (RejectIfOngoingInvoiceMonth(body.Year, body.Month) is { } ongoingReject)
                     return ongoingReject;
 
+                if (NormalizeEmailMessage(body.Message) is { } messageError)
+                    return BadRequest(messageError);
+
                 var appUserIds = await _invoiceComputation.GetAppUserIdsForMonthAsync(
                     body.Year, body.Month, null, cancellationToken);
                 if (appUserIds.Count == 0)
@@ -850,7 +853,7 @@ namespace Backend.Controllers
                     try
                     {
                         var attempt = await SendInvoiceEmailToUserAsync(
-                            targetUser, body.Year, body.Month, requestingUser.Name, cancellationToken);
+                            targetUser, body.Year, body.Month, requestingUser.Name, body.Message, cancellationToken);
                         results.Add(new
                         {
                             attempt.AppUserId,
@@ -932,7 +935,7 @@ namespace Backend.Controllers
         }
 
         [HttpPost("{userId}/{year}/{month}/send-email")]
-        public async Task<IActionResult> SendInvoiceEmail(int userId, int year, int month, CancellationToken cancellationToken)
+        public async Task<IActionResult> SendInvoiceEmail(int userId, int year, int month, [FromBody] SendInvoiceEmailBody? body, CancellationToken cancellationToken)
         {
             try
             {
@@ -949,12 +952,15 @@ namespace Backend.Controllers
                 if (RejectIfOngoingInvoiceMonth(year, month) is { } ongoingReject)
                     return ongoingReject;
 
+                if (NormalizeEmailMessage(body?.Message) is { } messageError)
+                    return BadRequest(messageError);
+
                 var targetUser = await _context.Users.FirstOrDefaultAsync(u => u.Id == userId, cancellationToken);
                 if (targetUser == null)
                     return NotFound("User not found.");
 
                 var attempt = await SendInvoiceEmailToUserAsync(
-                    targetUser, year, month, requestingUser.Name, cancellationToken);
+                    targetUser, year, month, requestingUser.Name, body?.Message, cancellationToken);
                 return attempt.Status switch
                 {
                     "sent" => Ok(new { message = $"Invoice sent to {targetUser.Email}." }),
@@ -982,6 +988,7 @@ namespace Backend.Controllers
             int year,
             int month,
             string requestingUserName,
+            string? message,
             CancellationToken cancellationToken)
         {
             if (string.IsNullOrWhiteSpace(targetUser.Email))
@@ -1003,10 +1010,12 @@ namespace Backend.Controllers
             var idealNote = invoiceData.MollieSurchargeEur > 0
                 ? $"<p>PS: Je kunt met iDEAL betalen. De kosten van € {idealSurcharge} worden doorberekend.</p>"
                 : "";
+            var note = EmailMessageHtml(message);
             var body = $"""
                 <p>Beste {encodedName},</p>
                 <p>Bijgaand vindt u uw factuur <strong>{encodedNumber}</strong> voor {encodedMonth}.</p>
                 <p>Totaalbedrag: <strong>€{invoiceData.TotalAmount:F2}</strong></p>
+                {note}
                 <p>Heb je vragen over de factuur, je laadverbruik of ZonneWijzer? Neem dan gerust contact op via <a href="mailto:zonnewijzer@warmoestuin.nl">zonnewijzer@warmoestuin.nl</a>.</p>
                 <p>Dank dat je gebruik maakt van ZonneWijzer en daarmee bijdraagt aan het lokaal opwekken én delen van duurzame energie.</p>
                 <p>Warme groet,</p>
@@ -1032,6 +1041,29 @@ namespace Backend.Controllers
             await _context.SaveChangesAsync(cancellationToken);
 
             return new InvoiceEmailSendAttempt(targetUser.Id, targetUser.Email, "sent", null);
+        }
+
+        private const int EmailMessageMaxLength = 2000;
+
+        /// <summary>Returns an error message when the note is too long. Blank notes are allowed.</summary>
+        private static string? NormalizeEmailMessage(string? message)
+        {
+            if (string.IsNullOrWhiteSpace(message))
+                return null;
+            return message.Trim().Length > EmailMessageMaxLength
+                ? $"The email message can be at most {EmailMessageMaxLength} characters."
+                : null;
+        }
+
+        private static string EmailMessageHtml(string? message)
+        {
+            if (string.IsNullOrWhiteSpace(message))
+                return "";
+            var encoded = WebUtility.HtmlEncode(message.Trim())
+                .Replace("\r\n", "\n", StringComparison.Ordinal)
+                .Replace('\r', '\n')
+                .Replace("\n", "<br>", StringComparison.Ordinal);
+            return $"<p>{encoded}</p>";
         }
 
         private async Task<(InvoiceData InvoiceData, byte[] PdfBytes)?> BuildInvoicePdfAsync(

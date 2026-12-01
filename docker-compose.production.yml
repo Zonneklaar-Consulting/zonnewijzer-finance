@@ -2,8 +2,6 @@ services:
   backend:
     image: philipsen/finance-backend:latest
     container_name: finance-backend
-    ports:
-      - "8080:5000"
     env_file:
       - path: backend.integration.env
         required: false

@@ -4,7 +4,7 @@
 # The droplet connects to this Mac over WireGuard; socat opens 587 from the Mac.
 set -euo pipefail
 
-BIND_ADDR="${SMTP_RELAY_BIND:-10.0.0.2}"
+BIND_ADDR="${SMTP_RELAY_BIND:-10.8.0.3}"
 LISTEN_PORT="${SMTP_RELAY_PORT:-2525}"
 UPSTREAM_HOST="${SMTP_UPSTREAM_HOST:-mail.warmoestuin.nl}"
 UPSTREAM_PORT="${SMTP_UPSTREAM_PORT:-587}"
